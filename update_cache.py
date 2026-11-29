@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from docker_release_feeds import (
     load_ignored,
     load_names,
     load_overrides,
+    load_pinned_images,
     load_release_exclusions,
     resolve_image,
     strip_tag,
@@ -25,9 +27,25 @@ from registry import resolve_version_from_registry
 # Refreshes run from timers and background threads, so they get their own root
 # span for the Docker/GitHub/registry calls to hang off.
 tracer = trace.get_tracer("image-updates-tracker")
-from version import _version_from_env, get_current_version
+from version import _tag_from_image, _version_from_env, get_current_version
 
 logger = logging.getLogger(__name__)
+
+# A pin-tool versions.yaml whose pinned images are checked too, even when no
+# running container reports them (e.g. a Dockerfile's base images).
+PINNED_IMAGES_FILE = os.environ.get("PINNED_IMAGES_FILE")
+
+
+def _with_pinned(running: list[str], pinned: list[str]) -> tuple[list[str], set[str]]:
+    """Running images, then each pinned one no running container already uses.
+
+    Returns the list and the pinned images it added: those are often not in
+    the local image store (BuildKit keeps a build's base images to itself), so
+    their version falls back to the pinned tag.
+    """
+    have = {strip_tag(i) for i in running}
+    extra = [i for i in pinned if strip_tag(i) not in have]
+    return running + extra, set(extra)
 
 REFRESH_INTERVAL = 30 * 60  # Every 30 minutes
 
@@ -109,6 +127,14 @@ def _set(services: dict[str, ServiceStatus]) -> None:
         _last_updated = time.time()
 
 
+def _is_local(image: str, docker_client: docker.DockerClient) -> bool:
+    try:
+        docker_client.images.get(image)
+        return True
+    except Exception:
+        return False
+
+
 async def fetch(
     overrides_path: Path,
     images: list[str] | None = None,
@@ -123,8 +149,12 @@ async def fetch(
     ignored = load_ignored(overrides_path)
     exclusions = load_release_exclusions(overrides_path)
     docker_client = docker.from_env()
+    pinned_only: set[str] = set()
     if images is None:
-        images = get_running_images(docker_client=docker_client)
+        images, pinned_only = _with_pinned(
+            get_running_images(docker_client=docker_client),
+            load_pinned_images(Path(PINNED_IMAGES_FILE) if PINNED_IMAGES_FILE else None),
+        )
 
     async with httpx.AsyncClient() as client:
         # Resolve images to repos, deduplicated by repo name.
@@ -151,6 +181,11 @@ async def fetch(
                 version = None
             if version:
                 version_source = "Docker Hub digest"
+            elif image in pinned_only and not _is_local(image, docker_client):
+                version = _tag_from_image(image)
+                if not version:
+                    continue
+                version_source = "Pinned tag"
             else:
                 version = get_current_version(image, docker_client=docker_client)
                 if not version:

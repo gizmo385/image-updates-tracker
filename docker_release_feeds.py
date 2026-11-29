@@ -114,6 +114,30 @@ def get_running_images(docker_client: docker.DockerClient | None = None) -> list
     return list(dict.fromkeys(images))  # deduplicate, preserving order
 
 
+def load_pinned_images(path: Path | None) -> list[str]:
+    """``name:tag`` for every pinned image in a pin-tool ``versions.yaml``.
+
+    Lets the tracker follow images that no running container reports as its
+    own, such as the base images in a Dockerfile built on the server (the
+    container runs the locally built image). ``policy: float`` entries, which
+    aren't pinned to a version, are left out. Missing or unreadable → ``[]``.
+    """
+    if path is None or not path.is_file():
+        return []
+    try:
+        with open(path) as f:
+            data = yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError) as e:
+        logger.warning("Could not read pinned images from %s: %s", path, e)
+        return []
+    images = []
+    for name, entry in (data.get("images") or {}).items():
+        entry = entry or {}
+        if entry.get("tag") and entry.get("policy") != "float":
+            images.append(f"{name}:{entry['tag']}")
+    return images
+
+
 def strip_tag(image: str) -> str:
     """Remove the tag or digest from an image reference.
 
