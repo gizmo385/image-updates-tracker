@@ -53,6 +53,11 @@ cp .env.example .env
 | `GITHUB_TOKEN` | _(none)_ | GitHub personal access token (recommended to avoid rate limits) |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama API base URL |
 | `OLLAMA_MODEL` | `qwen2.5:1.5b` | Ollama model for the page's "Generate Patch Notes" summaries |
+| `PINNED_IMAGES_FILE` | _(none)_ | A pin-tool `versions.yaml`. Its pinned images are checked too, even when no running container reports them (see below) |
+
+### Images no container reports
+
+The tracker checks the images running containers report. A container built from a local Dockerfile reports its own locally built image, so the Dockerfile's base images (`FROM anchore/syft:v1.57.2`) are never checked. Point `PINNED_IMAGES_FILE` at a `versions.yaml` and each image pinned there (any `policy` except `float`) is checked as well. If a running container already uses that image, the running one wins. BuildKit doesn't keep base images in the local image store, so when one isn't there, its version is the pinned tag. It still needs a GitHub repo, from `overrides` or an OCI label.
 
 
 ## Updates are offered once the image exists
